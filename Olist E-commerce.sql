@@ -1,3 +1,34 @@
+/* =============================================================================
+   Olist E-Commerce - SQL analysis
+   -----------------------------------------------------------------------------
+   Dialect  : Microsoft SQL Server (T-SQL), written for SQL Server 2017 or later.
+   Database : OlistMart, created by setup_olistmart.sql in this repo.
+
+   What you need before you can run this file
+   ------------------------------------------
+   1. A SQL Server instance you are allowed to create a database on.
+   2. Run setup_olistmart.sql first. It creates OlistMart, the eight tables used
+      below, and loads them from the CSVs (BULK INSERT, so the server needs read
+      access to the folder holding the files).
+   3. The CSVs are the public Olist Brazilian e-commerce dataset:
+      https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+      data/README.md lists the file names this repo expects.
+
+   Tables (all created by setup_olistmart.sql)
+   -------------------------------------------
+   Orders, Order_Items, Customers, Order_Payments, Order_Reviews, Products,
+   Sellers, Product_Category_Name_Translation
+
+   Conventions
+   -----------
+   * "Revenue" in this file means item price + freight (oi.price + oi.freight_value),
+     the definition the Power BI report uses. Payment totals in Order_Payments are
+     a different measure (R$ 16.01M against R$ 15.84M).
+   * Every statement is independent and returns its own result set. The file runs
+     top to bottom in three parts: profiling, a DIM_/FACT_ view layer, then
+     business queries.
+   ============================================================================= */
+
 USE OlistMart;
 
 SELECT *
@@ -5,7 +36,7 @@ FROM Orders;
 
 SELECT
 	COUNT(order_id) AS 'Total Rows',
-	COUNT(DISTINCT order_id) AS 'Distinict Orders',
+	COUNT(DISTINCT order_id) AS 'Distinct Orders',
 	COUNT(order_id) - COUNT(DISTINCT order_id) AS 'Duplicate Orders'
 FROM Orders;
 
@@ -49,7 +80,7 @@ SELECT
 	COUNT(*) AS 'total rows',
 	COUNT(DISTINCT order_id) AS 'distinct_orders',
 	COUNT(*) - COUNT(DISTINCT order_id) 'orders with multi items in the same order',
-	COUNT(*) * 1.0 / COUNT(DISTINCT order_id), 2 AS 'avg item per odrer'
+	ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT order_id), 2) AS 'avg items per order'
 FROM Order_Items;
 
 SELECT
@@ -219,7 +250,7 @@ SELECT
 FROM Orders AS o
 	LEFT JOIN Order_Reviews AS r
 	ON o.order_id = r.order_id
-WHERE o.order_status = 'delivered'
+WHERE o.order_status = 'delivered';
 ------------------------------------------------------------------------
 SELECT *
 FROM Products;
@@ -257,7 +288,7 @@ FROM Sellers;
 
 SELECT
 	seller_state,
-	COUNT(*) AS num_of_employees,
+	COUNT(*) AS num_of_sellers,
 	COUNT(*) * 100.0 / SUM(COUNT(*)) OVER() AS '%'
 FROM Sellers
 GROUP BY seller_state
@@ -308,7 +339,7 @@ AS
         END AS product_category
     FROM Products AS p
         LEFT JOIN Product_Category_Name_Translation AS t
-            ON p.product_category_name = t.product_category_name  -- Portuguese to Portuguese
+            ON p.product_category_name = t.product_category_name;  -- Portuguese to Portuguese
 
 CREATE VIEW DIM_Sellers AS
 SELECT
@@ -319,7 +350,7 @@ SELECT
 FROM Sellers;
 
 DROP VIEW IF EXISTS DIM_Payments;
-select * from Order_Payments
+select * from Order_Payments;
 
 CREATE VIEW DIM_Payments
 AS
@@ -341,10 +372,10 @@ AS
 	FROM Order_Payments AS main_q
 	GROUP BY order_id;
 
-select * from DIM_Payments
+select * from DIM_Payments;
 
 select *
-from Order_Reviews
+from Order_Reviews;
 
 CREATE VIEW DIM_Reviews
 AS
@@ -397,6 +428,10 @@ FROM Order_Items AS oi
 INNER JOIN DIM_Orders AS o
 	ON oi.order_id = o.order_id;
 --------------------------
+-- KPI roll-up. Note the AOV here divides revenue by the orders that have item
+-- rows (98,666), so it reads 160.58. The Power BI card divides by all 99,441
+-- orders and shows 159.33. Both are correct, they just answer slightly different
+-- questions.
 SELECT
 	COUNT(DISTINCT order_id) AS total_orders,
 	COUNT(DISTINCT product_id) AS unique_products_sold,
@@ -408,7 +443,7 @@ SELECT
 	ROUND(AVG(freight_value), 2) AS AVG_freight_value,
 	ROUND(SUM(item_total) / NULLIF(COUNT(DISTINCT order_id), 0), 2) AS 'average_order_value (AOV)',
 	ROUND((SUM(freight_value) / NULLIF(SUM(item_total), 0)) * 100.0, 2) AS freight_pct_of_revenue
-FROM FACT_Order_Items 
+FROM FACT_Order_Items;
 
 SELECT COUNT(DISTINCT c.customer_unique_id) AS unique_real_customers
 FROM DIM_Customers AS c
@@ -467,9 +502,14 @@ ORDER BY ROUND(SUM(f.item_total), 2) DESC;
 
 
 
-select * from [dbo].[Order_Payments]
+select * from [dbo].[Order_Payments];
 
 
+/* NOTE on this second version of the fact view: joining Order_Payments gives one
+   row per payment row, not one row per item, so a SUM() over this view counts an
+   order once per payment line (voucher + card, or split payments). 4,446 orders
+   have more than one payment row. Use DIM_Payments, which holds one row per
+   order, for anything payment-related. */
 DROP VIEW IF EXISTS FACT_Order_Items;
 CREATE VIEW FACT_Order_Items AS
 SELECT 
@@ -501,13 +541,13 @@ from FACT_Order_Items;
 select order_id, COUNT(order_id)
 from Order_Payments
 GROUP BY order_id 
-HAVING COUNT(order_id) >1
+HAVING COUNT(order_id) >1;
 
 select *
-from Order_Payments
+from Order_Payments;
 
 SELECT SUM(payment_value)
-from Order_Payments
+from Order_Payments;
 
 -- See how many products have null category and their revenue impact
 SELECT
@@ -518,21 +558,34 @@ JOIN Order_Items oi ON p.product_id = oi.product_id
 WHERE p.product_category_name IS NULL;
 
 select count(*) from Products
-where product_category_name is null
+where product_category_name is null;
 
 
--- Document this as an assumption in your report
--- "Unknown category products with price < 150 assigned to health_beauty
---  based on price range overlap. 610 products affected."
+/* OPTIONAL, ASSUMPTION-BASED, DESTRUCTIVE - left commented out on purpose.
+   The idea, in the original author's words: "Unknown category products with
+   price < 150 assigned to health_beauty based on price range overlap.
+   610 products affected."
 
-UPDATE Products
-SET product_category_name = 'beleza_saude'  -- or whichever fits
-WHERE product_category_name IS NULL
-  AND product_id IN (
-      SELECT DISTINCT product_id
-      FROM Order_Items
-      WHERE price < 150
-  );
+   Why it is commented out:
+     1. It overwrites the Products table. Run it against a copy, never against
+        the table you load from the CSV.
+     2. It has to run AFTER the two price-profile queries below (the average
+        price of the unknown products, then the per-category comparison). In its
+        original position it leaves those queries nothing to find.
+     3. It is not part of the published results: the revenue-by-category figures
+        in the README and in the Power BI screenshots match the *unmodified*
+        table exactly (health_beauty R$ 1.44M, watches_gifts R$ 1.31M,
+        bed_bath_table R$ 1.24M). Enable it and those numbers change.
+
+   UPDATE Products
+   SET product_category_name = 'beleza_saude'
+   WHERE product_category_name IS NULL
+     AND product_id IN (
+         SELECT DISTINCT product_id
+         FROM Order_Items
+         WHERE price < 150
+     );
+*/
 
   -- Step 1: Get the price profile of the 610 unknown products
 SELECT
